@@ -1,24 +1,25 @@
 
-name: LUNARIS WINDOWS RDP + UVR6 + AUTO BACKUP RESTORE
+name: WINDOWS RDP ADMIN + NGROK + UVR6 + AUTO BACKUP
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
   actions: write
 
 jobs:
   windows:
-    name: Windows RDP Administrator
+    name: Windows RDP Administrator + UVR6
     runs-on: windows-2022
     timeout-minutes: 360
 
     steps:
 
-      # ==========================================
-      # 1. CONFIGURE WINDOWS RDP ADMINISTRATOR
-      # ==========================================
+      # =====================================
+      # 1. CONFIGURE RDP ADMIN
+      # =====================================
       - name: Configure RDP Administrator
         shell: powershell
         env:
@@ -43,19 +44,19 @@ jobs:
 
           Enable-LocalUser -Name $user
 
-          $adminGroup = Get-LocalGroup -SID "S-1-5-32-544"
           $account = "$env:COMPUTERNAME\$user"
 
-          $members = Get-LocalGroupMember -Group $adminGroup.Name
+          $adminGroup = Get-LocalGroup -SID "S-1-5-32-544"
+          $adminMembers = Get-LocalGroupMember -Group $adminGroup.Name
 
-          if ($members.Name -notcontains $account) {
+          if ($adminMembers.Name -notcontains $account) {
             Add-LocalGroupMember -Group $adminGroup.Name -Member $user
           }
 
           $rdpGroup = Get-LocalGroup -SID "S-1-5-32-555"
-          $members = Get-LocalGroupMember -Group $rdpGroup.Name
+          $rdpMembers = Get-LocalGroupMember -Group $rdpGroup.Name
 
-          if ($members.Name -notcontains $account) {
+          if ($rdpMembers.Name -notcontains $account) {
             Add-LocalGroupMember -Group $rdpGroup.Name -Member $user
           }
 
@@ -73,10 +74,11 @@ jobs:
           Start-Service TermService -ErrorAction SilentlyContinue
 
           Write-Host "RDP ADMIN READY"
+          Write-Host "USERNAME: RDPUser"
 
-      # ==========================================
-      # 2. CHECK HARDWARE
-      # ==========================================
+      # =====================================
+      # 2. HARDWARE INFORMATION
+      # =====================================
       - name: Check Windows Hardware
         shell: powershell
         run: |
@@ -90,191 +92,84 @@ jobs:
 
           Write-Host "=== RAM ==="
           $system = Get-CimInstance Win32_ComputerSystem
-          Write-Host "$([math]::Round($system.TotalPhysicalMemory / 1GB, 2)) GB"
+          Write-Host "RAM: $([math]::Round($system.TotalPhysicalMemory / 1GB, 2)) GB"
 
           Write-Host "=== GPU ==="
           Get-CimInstance Win32_VideoController |
             Select-Object Name, DriverVersion
 
-          Write-Host "=== DISK ==="
+          Write-Host "=== DISKS ==="
           Get-Volume |
             Where-Object DriveLetter |
-            Select-Object DriveLetter, Size, SizeRemaining
+            Select-Object DriveLetter, FileSystemLabel,
+              @{N="SizeGB";E={[math]::Round($_.Size / 1GB, 2)}},
+              @{N="FreeGB";E={[math]::Round($_.SizeRemaining / 1GB, 2)}}
 
-      # ==========================================
-      # 3. RESTORE PREVIOUS BACKUP
-      # ==========================================
-      - name: Restore Previous Backup
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Continue"
-
-          Write-Host "Checking previous backup..."
-
-          $headers = @{
-            Authorization = "Bearer $env:GH_TOKEN"
-            Accept = "application/vnd.github+json"
-            "X-GitHub-Api-Version" = "2022-11-28"
-          }
-
-          $repo = "${{ github.repository }}"
-
-          $url = "https://api.github.com/repos/$repo/actions/artifacts?per_page=100"
-
-          try {
-            $response = Invoke-RestMethod -Uri $url -Headers $headers
-
-            $artifact = $response.artifacts |
-              Where-Object {
-                $_.name -eq "RDP-WINDOWS-UVR6-BACKUP" -and
-                -not $_.expired
-              } |
-              Sort-Object created_at -Descending |
-              Select-Object -First 1
-
-            if ($artifact) {
-
-              $zip = "$env:RUNNER_TEMP\previous-backup.zip"
-
-              Invoke-WebRequest `
-                -Uri $artifact.archive_download_url `
-                -Headers $headers `
-                -OutFile $zip
-
-              $restore = "$env:RUNNER_TEMP\Restore"
-
-              Expand-Archive -Path $zip -DestinationPath $restore -Force
-
-              $mapping = @{
-                "_C_Users_RDPUser_Desktop" = "C:\Users\RDPUser\Desktop"
-                "_C_Users_RDPUser_Documents" = "C:\Users\RDPUser\Documents"
-                "_C_Users_RDPUser_Downloads" = "C:\Users\RDPUser\Downloads"
-                "_C_Users_RDPUser_Music" = "C:\Users\RDPUser\Music"
-                "_C_Users_RDPUser_Videos" = "C:\Users\RDPUser\Videos"
-                "_C_UVR6" = "C:\UVR6"
-              }
-
-              foreach ($item in $mapping.Keys) {
-
-                $source = Join-Path $restore $item
-                $destination = $mapping[$item]
-
-                if (Test-Path $source) {
-                  New-Item -ItemType Directory -Force `
-                    -Path $destination | Out-Null
-
-                  robocopy $source $destination /E /Z /R:1 /W:2
-
-                  Write-Host "RESTORED: $destination"
-                }
-              }
-
-              Write-Host "PREVIOUS BACKUP RESTORED"
-            }
-            else {
-              Write-Host "No previous backup found."
-            }
-          }
-          catch {
-            Write-Warning "Restore unavailable: $($_.Exception.Message)"
-          }
-
-      # ==========================================
-      # 4. DOWNLOAD FOUR GOOGLE DRIVE FILES
-      # ==========================================
-      - name: Download Google Drive Files
-        shell: powershell
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $downloadDir = "C:\Users\RDPUser\Downloads"
-
-          New-Item -ItemType Directory `
-            -Path $downloadDir -Force | Out-Null
-
-          py -m pip install --upgrade gdown
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Gdown installation failed"
-          }
-
-          $files = @(
-            @{
-              Name = "GoogleDrive_01"
-              Id = "1DyUxeoeWgwoHkVM5elk6re2xiIPYDKvz"
-            },
-            @{
-              Name = "GoogleDrive_02"
-              Id = "18woJb5n0XHohSdoWwdEZut8VE9KkIGWX"
-            },
-            @{
-              Name = "GoogleDrive_03"
-              Id = "1pJ2-7vx_pQTMJNs_Bir8737cerR3tHlE"
-            },
-            @{
-              Name = "GoogleDrive_04"
-              Id = "1SAcf4jAHfMZFEuVEldRB22pHh8ENyg2I"
-            }
-          )
-
-          foreach ($file in $files) {
-
-            $output = Join-Path $downloadDir "$($file.Name).download"
-
-            Write-Host "Downloading $($file.Name)..."
-
-            py -m gdown --fuzzy `
-              "https://drive.google.com/file/d/$($file.Id)/view" `
-              -O $output
-
-            if ($LASTEXITCODE -ne 0 -or
-                -not (Test-Path $output) -or
-                (Get-Item $output).Length -eq 0) {
-              throw "Google Drive download failed: $($file.Name)"
-            }
-
-            Write-Host "Downloaded $($file.Name)"
-          }
-
-      # ==========================================
-      # 5. INSTALL UVR6
-      # ==========================================
-      - name: Install UVR6
+      # =====================================
+      # 3. INSTALL UVR6
+      # =====================================
+      - name: Install Ultimate Vocal Remover 6
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
 
           $url = "https://github.com/Anjok07/ultimatevocalremovergui/releases/download/v6.0.3/UVR_v6.0.3_setup.exe"
 
-          $installer = "$env:RUNNER_TEMP\UVR6-setup.exe"
+          $installer = "$env:RUNNER_TEMP\UVR_v6.0.3_setup.exe"
           $installDir = "C:\UVR6"
-          $log = "$env:RUNNER_TEMP\UVR6-install.log"
+          $installLog = "$env:RUNNER_TEMP\UVR6-install.log"
+
+          Write-Host "DOWNLOADING UVR6..."
 
           & curl.exe --fail --location --retry 3 `
             --output $installer $url
 
-          if ($LASTEXITCODE -ne 0) {
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $installer)) {
             throw "UVR6 download failed"
           }
 
+          Write-Host "INSTALLING UVR6..."
+
           $setup = Start-Process -FilePath $installer `
-            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir", "/LOG=`"$log`"" `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir", "/LOG=`"$installLog`"" `
             -Wait -PassThru
 
           if ($setup.ExitCode -ne 0) {
-            if (Test-Path $log) {
-              Get-Content $log -Tail 40
+            if (Test-Path $installLog) {
+              Get-Content $installLog -Tail 50
             }
             throw "UVR6 installation failed"
           }
 
-          Write-Host "UVR6 INSTALLED"
+          if (-not (Test-Path $installDir)) {
+            throw "UVR6 installation directory not found"
+          }
 
-      # ==========================================
-      # 6. INSTALL NGROK
-      # ==========================================
+          $uvrExe = Get-ChildItem -Path $installDir `
+            -File -Filter "*.exe" -Recurse |
+            Where-Object {
+              $_.Name -match '^(UVR|Ultimate[ _]Vocal[ _]Remover)([ _v0-9.]*)\.exe$'
+            } |
+            Select-Object -First 1
+
+          if ($uvrExe) {
+            $desktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+            $shell = New-Object -ComObject WScript.Shell
+
+            $shortcut = $shell.CreateShortcut(
+              (Join-Path $desktop "Ultimate Vocal Remover 6.lnk")
+            )
+
+            $shortcut.TargetPath = $uvrExe.FullName
+            $shortcut.WorkingDirectory = $uvrExe.DirectoryName
+            $shortcut.Save()
+          }
+
+          Write-Host "UVR6 INSTALLED: $installDir"
+
+      # =====================================
+      # 4. INSTALL NGROK
+      # =====================================
       - name: Install ngrok
         shell: powershell
         run: |
@@ -284,9 +179,9 @@ jobs:
             throw "ngrok installation failed"
           }
 
-      # ==========================================
-      # 7. START RDP TUNNEL
-      # ==========================================
+      # =====================================
+      # 5. START RDP TUNNEL
+      # =====================================
       - name: Start ngrok TCP
         shell: powershell
         env:
@@ -320,14 +215,15 @@ jobs:
             throw "No TCP tunnel found"
           }
 
-          Write-Host "=============================="
-          Write-Host "RDP ADDRESS: $($tcp.public_url)"
+          Write-Host "================================"
+          Write-Host "WINDOWS RDP READY"
+          Write-Host "ADDRESS: $($tcp.public_url)"
           Write-Host "USERNAME: RDPUser"
-          Write-Host "=============================="
+          Write-Host "================================"
 
-      # ==========================================
-      # 8. PREPARE BACKUP SCRIPT
-      # ==========================================
+      # =====================================
+      # 6. BACKUP SCRIPT
+      # =====================================
       - name: Prepare Backup Script
         shell: powershell
         run: |
@@ -346,17 +242,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
 
           $folders = @(
-            "C:\Users\RDPUser\Desktop",
-            "C:\Users\RDPUser\Documents",
-            "C:\Users\RDPUser\Downloads",
-            "C:\Users\RDPUser\Music",
-            "C:\Users\RDPUser\Videos",
+            "$env:USERPROFILE\Desktop",
+            "$env:USERPROFILE\Documents",
+            "$env:USERPROFILE\Downloads",
+            "$env:USERPROFILE\Music",
+            "$env:USERPROFILE\Videos",
             "C:\UVR6",
             "D:\"
           )
 
           foreach ($folder in $folders) {
-
             if (-not (Test-Path $folder)) {
               continue
             }
@@ -364,15 +259,14 @@ jobs:
             $name = $folder -replace '[:\\]', '_'
             $destination = Join-Path $backupDir $name
 
-            New-Item -ItemType Directory -Force `
-              -Path $destination | Out-Null
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
 
             robocopy $folder $destination /E /Z /R:1 /W:2 `
               /XD '$RECYCLE.BIN' 'System Volume Information' 'WindowsApps' `
               /XF 'pagefile.sys' 'hiberfil.sys' 'swapfile.sys'
 
             if ($LASTEXITCODE -ge 8) {
-              Write-Warning "Some files could not be copied: $folder"
+              Write-Warning "Backup incomplete: $folder"
             }
           }
 
@@ -384,50 +278,36 @@ jobs:
             -DestinationPath $zip `
             -CompressionLevel Optimal -Force
 
-          Write-Host "BACKUP ZIP CREATED"
+          Write-Host "BACKUP READY: $zip"
           '@ | Set-Content -Path $script -Encoding UTF8
 
-      # ==========================================
-      # 9. PERIODIC BACKUP + UPLOAD
-      # ==========================================
-      - name: Periodic Backup Every 30 Minutes
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
+          Write-Host "BACKUP SCRIPT CREATED"
 
+      # =====================================
+      # 7. PERIODIC BACKUP
+      # =====================================
+      - name: Automatic Backup Every 30 Minutes
+        shell: powershell
+        run: |
           $script = "$env:RUNNER_TEMP\backup.ps1"
-          $zip = "$env:RUNNER_TEMP\RDP-BACKUP.zip"
 
           while ($true) {
-
-            Write-Host "STARTING BACKUP..."
+            Write-Host "STARTING PERIODIC BACKUP"
 
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script
 
-            if (-not (Test-Path $zip)) {
-              throw "Backup ZIP missing"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "Backup process returned an error"
             }
 
-            $artifactName = "RDP-WINDOWS-UVR6-BACKUP"
-
-            $headers = @{
-              Authorization = "Bearer $env:GH_TOKEN"
-              Accept = "application/vnd.github+json"
-              "X-GitHub-Api-Version" = "2022-11-28"
-            }
-
-            Write-Host "BACKUP READY: $zip"
-
-            Write-Host "WAITING 30 MINUTES..."
+            Write-Host "NEXT BACKUP IN 30 MINUTES"
             Start-Sleep -Seconds 1800
           }
 
-      # ==========================================
-      # 10. FINAL BACKUP
-      # ==========================================
-      - name: Final Backup
+      # =====================================
+      # 8. FINAL BACKUP
+      # =====================================
+      - name: Final Backup After RDP
         if: always()
         shell: powershell
         run: |
@@ -435,12 +315,14 @@ jobs:
 
           if (Test-Path $script) {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script
+          } else {
+            Write-Warning "Backup script unavailable"
           }
 
-      # ==========================================
-      # 11. UPLOAD FINAL BACKUP
-      # ==========================================
-      - name: Upload Backup to GitHub
+      # =====================================
+      # 9. UPLOAD BACKUP TO GITHUB
+      # =====================================
+      - name: Upload Backup to GitHub Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
