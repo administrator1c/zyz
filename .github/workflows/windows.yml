@@ -1,4 +1,4 @@
-name: Windows UVR6 Setup
+name: Windows RPD Admin
 
 on:
   workflow_dispatch:
