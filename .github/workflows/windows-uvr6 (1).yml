@@ -1,0 +1,159 @@
+name: Windows UVR6 Setup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Install and verify UVR6
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Check Windows hardware
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Write-Host '=== WINDOWS ==='
+          Get-ComputerInfo |
+            Select-Object WindowsProductName, OsVersion |
+            Format-List
+
+          Write-Host '=== CPU ==='
+          Get-CimInstance Win32_Processor |
+            Select-Object Name, NumberOfCores, NumberOfLogicalProcessors |
+            Format-List
+
+          Write-Host '=== RAM ==='
+          $system = Get-CimInstance Win32_ComputerSystem
+          $ram = [math]::Round($system.TotalPhysicalMemory / 1GB, 2)
+          Write-Host "Physical RAM: $ram GB"
+
+          Write-Host '=== GPU ==='
+          Get-CimInstance Win32_VideoController |
+            Select-Object Name, DriverVersion |
+            Format-Table -AutoSize
+
+          Write-Host '=== DISK ==='
+          Get-PSDrive C |
+            Select-Object Name,
+              @{Name='UsedGB';Expression={[math]::Round($_.Used / 1GB, 2)}},
+              @{Name='FreeGB';Expression={[math]::Round($_.Free / 1GB, 2)}} |
+            Format-Table -AutoSize
+
+      - name: Download UVR6 6.0.3
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $url = 'https://github.com/Anjok07/ultimatevocalremovergui/releases/download/v6.0.3/UVR_v6.0.3_setup.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'UVR_v6.0.3_setup.exe'
+
+          Write-Host 'Downloading UVR6 from the official GitHub release...'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+
+          if (-not (Test-Path $installer)) {
+            throw 'UVR6 installer download failed: file not found.'
+          }
+
+          $file = Get-Item $installer
+          if ($file.Length -lt 1MB) {
+            throw "UVR6 installer looks incomplete ($($file.Length) bytes)."
+          }
+
+          Write-Host "Downloaded installer: $($file.Length) bytes"
+          Get-FileHash $installer -Algorithm SHA256 |
+            Format-List
+
+      - name: Install UVR6 6.0.3
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $installer = Join-Path $env:RUNNER_TEMP 'UVR_v6.0.3_setup.exe'
+          $installDir = 'C:\UVR6'
+          $installLog = Join-Path $env:RUNNER_TEMP 'UVR6-install.log'
+
+          if (-not (Test-Path $installer)) {
+            throw 'Installer is missing. The download step may have failed.'
+          }
+
+          Write-Host "Installing UVR6 to $installDir ..."
+          $arguments = @(
+            '/VERYSILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NORESTART',
+            "/DIR=$installDir",
+            "/LOG=$installLog"
+          )
+
+          $setup = Start-Process -FilePath $installer `
+            -ArgumentList $arguments `
+            -Wait -PassThru
+
+          if ($setup.ExitCode -ne 0) {
+            if (Test-Path $installLog) {
+              Get-Content $installLog -Tail 60
+            }
+            throw "UVR6 installer exited with code $($setup.ExitCode)."
+          }
+
+          if (-not (Test-Path $installDir)) {
+            Write-Warning "Expected folder not found: $installDir"
+            Write-Host 'Searching common installation locations...'
+          }
+
+          $searchRoots = @(
+            'C:\UVR6',
+            "$env:ProgramFiles\Ultimate Vocal Remover",
+            "$env:ProgramFiles\UVR",
+            "$env:LOCALAPPDATA\Programs"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $uvrExe = $null
+          foreach ($root in $searchRoots) {
+            $uvrExe = Get-ChildItem -Path $root -Filter '*.exe' -File -Recurse `
+              -ErrorAction SilentlyContinue |
+              Where-Object {
+                $_.Name -match '^(UVR|Ultimate[ _]Vocal[ _]Remover)([ _v0-9.]*)\.exe$'
+              } |
+              Select-Object -First 1
+
+            if ($uvrExe) { break }
+          }
+
+          if ($uvrExe) {
+            Write-Host "UVR6 executable found: $($uvrExe.FullName)"
+          }
+          else {
+            Write-Warning 'Installer completed, but the UVR6 executable was not found in the checked folders.'
+            Write-Warning 'Review the installer log and installation folder.'
+          }
+
+          if (Test-Path $installLog) {
+            Write-Host '=== INSTALLER LOG (last 40 lines) ==='
+            Get-Content $installLog -Tail 40
+          }
+
+      - name: Upload UVR6 installer log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvr6-install-log
+          path: ${{ runner.temp }}/UVR6-install.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Finish
+        if: success()
+        shell: powershell
+        run: |
+          Write-Host '================================'
+          Write-Host 'UVR6 SETUP WORKFLOW COMPLETED'
+          Write-Host '================================'
+          Write-Host 'Note: GitHub-hosted runners are temporary.'
+          Write-Host 'Installed applications are removed when the job VM is decommissioned.'
